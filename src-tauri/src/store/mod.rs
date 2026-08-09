@@ -17,6 +17,12 @@ impl SecureStore {
         Self { dir }
     }
 
+    /// The on-disk directory all app data lives in (used e.g. by the local
+    /// media server to persist webview scraped envelopes).
+    pub fn data_dir(&self) -> &PathBuf {
+        &self.dir
+    }
+
     /// A store rooted at an explicit directory. Used by tests to avoid touching
     /// the real on-disk credentials (the default data dir).
     pub fn in_dir(dir: PathBuf) -> Self {

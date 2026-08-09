@@ -196,6 +196,32 @@ impl XProxy {
         }
     }
 
+    /// Scrape only the article-typed cards out of the LinkedIn home feed
+    /// (long-form /pulse/ posts shared by followed people and pages).
+    pub async fn linkedin_articles(cookies: &str) -> Result<serde_json::Value, String> {
+        ensure_running().await?;
+        let body = serde_json::json!({ "op": "linkedin_articles", "username": "", "cookies": cookies });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .post(format!("{}/op", base_url()))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("proxy http: {}", e))?;
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("proxy response: {}", e))?;
+        if v["ok"].as_bool().unwrap_or(false) {
+            Ok(v["body"].clone())
+        } else {
+            Err(v["error"].as_str().unwrap_or("proxy error").to_string())
+        }
+    }
+
     /// Capture the LinkedIn messaging inbox through the trusted browser profile.
     pub async fn linkedin_messages() -> Result<serde_json::Value, String> {
         ensure_running().await?;

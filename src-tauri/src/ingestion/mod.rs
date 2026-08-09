@@ -2,6 +2,7 @@ pub mod instagram;
 pub mod twitter;
 pub mod linkedin;
 pub mod rss;
+pub mod substack;
 
 use crate::types::{Credential, Platform, Post, SocialUser};
 use async_trait::async_trait;

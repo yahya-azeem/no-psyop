@@ -164,6 +164,19 @@ fn status_text(status: u16) -> String {
     }
 }
 
+/// Derive the on-disk filename for a scrape envelope. IG stories keep their
+/// legacy name; everything else becomes `<platform>_<kind>_scrape.json`
+/// (e.g. `substack_following_scrape.json`).
+fn envelope_filename(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let platform = v.get("platform").and_then(|p| p.as_str())?.to_lowercase();
+    let kind = v.get("kind").and_then(|k| k.as_str())?;
+    if platform == "instagram" && kind == "stories" {
+        return Some("ig_stories_scrape.json".to_string());
+    }
+    Some(format!("{}_{}_scrape.json", platform, kind))
+}
+
 fn handle_conn(mut stream: TcpStream, store: &SecureStore, cache: &Arc<MediaCache>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(120)))?;
@@ -187,6 +200,55 @@ fn handle_conn(mut stream: TcpStream, store: &SecureStore, cache: &Arc<MediaCach
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
+
+    fn header<'a>(lines: impl Iterator<Item = &'a str> + Clone, name: &str) -> Option<String> {
+        for line in lines {
+            if line.to_ascii_lowercase().starts_with(&format!("{}:", name)) {
+                return line.split_once(':').map(|(_, v)| v.trim().to_string());
+            }
+        }
+        None
+    }
+
+    // Envelope ingest from the in-webview scraper: the embedded IG session
+    // page POSTs the scraped tray + reels_media raw JSON here (CORS allowed)
+    // and the desktop command layer reads it back after the round-trip.
+    if method == "OPTIONS" && path.strip_prefix("/scrape-envelope").is_some() {
+        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Max-Age: 86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(resp.as_bytes())?;
+        return stream.flush();
+    }
+
+    if method == "POST" && path.strip_prefix("/scrape-envelope").is_some() {
+        let len: usize = header(lines, "content-length")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let split = buf.windows(4).position(|w| w == b"\r\n\r\n");
+        let body_start = split.map(|p| p + 4).unwrap_or(0);
+        let mut body = buf.split_off(body_start);
+        while body.len() < len {
+            let n = stream.read(&mut tmp)?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        if body.starts_with(b"{") {
+            // Keep the IG stories filename for backward compatibility; other
+            // platform/kind scrapes land in their own `<platform>_<kind>_scrape.json`.
+            let filename = match envelope_filename(&body) {
+                Some(name) => name,
+                None => "ig_stories_scrape.json".to_string(),
+            };
+            let out = store.data_dir().join(filename);
+            let _ = std::fs::write(&out, &body);
+            println!("[media_server] saved webview scrape envelope ({out:?})");
+        }
+        // Keep 200 in a best-effort way; the webview doesn't care about the body.
+        let resp = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        stream.write_all(resp.as_bytes())?;
+        return stream.flush();
+    }
 
     let mut range = None;
     for line in lines {

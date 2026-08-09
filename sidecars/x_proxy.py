@@ -105,8 +105,10 @@ class BrowserWorker(threading.Thread):
     session never keeps a browser resident in memory.
     """
 
-    # Seconds of `inbox` quiet before the persistent browser is torn down.
-    PERSIST_IDLE = 120
+    # Seconds of quiet before a resident profile browser is torn down. Sync
+    # cadence is ~5 min, so an idle window of ~90s frees the browser between
+    # syncs while still keeping it warm during a burst of ops.
+    PERSIST_IDLE = 90
 
     def __init__(self, jobs):
         super().__init__(daemon=True)
@@ -136,6 +138,7 @@ class BrowserWorker(threading.Thread):
                 item = self.jobs.get(timeout=2.0)
             except queue.Empty:
                 self._reclaim_if_idle()
+                self._reclaim_li_if_idle()
                 continue
             if item is None:
                 break
@@ -157,6 +160,9 @@ class BrowserWorker(threading.Thread):
                     "--disable-blink-features=AutomationControlled",
                     "--no-sandbox",
                     "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                    "--disable-software-rasterizer",
+                    "--mute-audio",
                 ],
                 locale="en-US",
                 timezone_id="UTC",
@@ -195,6 +201,9 @@ class BrowserWorker(threading.Thread):
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--disable-software-rasterizer",
+                "--mute-audio",
             ],
         )
         ctx = browser.new_context(**kwargs)
@@ -217,6 +226,9 @@ class BrowserWorker(threading.Thread):
                     "--disable-blink-features=AutomationControlled",
                     "--no-sandbox",
                     "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                    "--disable-software-rasterizer",
+                    "--mute-audio",
                 ],
                 locale="en-US",
                 timezone_id="UTC",
@@ -296,6 +308,22 @@ class BrowserWorker(threading.Thread):
                     continue
                 return result
             raise ValueError(last_err or "linkedin feed failed")
+        if op == "linkedin_articles":
+            last_err = None
+            for attempt in range(2):
+                page = self._ensure_linkedin_browser(headed=False)
+                try:
+                    result = self._scrape_linkedin_articles(page)
+                except Exception as e:
+                    last_err = str(e)
+                    time.sleep(2)
+                    continue
+                if isinstance(result, dict) and "error" in result:
+                    last_err = result["error"]
+                    time.sleep(1 + attempt)
+                    continue
+                return result
+            raise ValueError(last_err or "linkedin articles failed")
         if op == "linkedin_messages":
             page = self._ensure_linkedin_browser(headed=False)
             captured = {}
@@ -771,6 +799,99 @@ class BrowserWorker(threading.Thread):
                 return {"op": "linkedin_feed", "body": {"posts": posts}}
         return {"error": f"no linkedin feed posts scraped at {url} (page.title={page.title()!r})"}
 
+    def _scrape_linkedin_articles(self, page):
+        """Load LinkedIn's home feed and return only the *article*-typed cards.
+
+        LinkedIn's feed mixes text/image/video posts with long-form "articles"
+        (often shared by the people and pages you follow). Article cards have a
+        recognizable permalink pattern (`/pulse/`) and a distinct title block;
+        anchor on those and climb to the card container.
+        """
+        url = "https://www.linkedin.com/feed/"
+        for attempt in range(2):
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            except Exception:
+                pass
+            page.wait_for_timeout(2500)
+            if not page.title() or "feed" not in (page.url or ""):
+                continue
+            articles = self._eval_linkedin_articles(page)
+            if articles:
+                return {"op": "linkedin_articles", "body": {"posts": articles}}
+            try:
+                page.mouse.wheel(0, 2600)
+            except Exception:
+                pass
+            page.wait_for_timeout(1500)
+            articles = self._eval_linkedin_articles(page)
+            if articles:
+                return {"op": "linkedin_articles", "body": {"posts": articles}}
+        return {"error": f"no linkedin article cards scraped at {url} (page.title={page.title()!r})"}
+
+    def _eval_linkedin_articles(self, page):
+        js = """
+        () => {
+          const out = [];
+          const anchors = [...document.querySelectorAll('a[href*="/pulse/"]')];
+          const seen = new Set();
+          for (const a of anchors) {
+            const href = (a.getAttribute('href') || '').split('?')[0];
+            if (!href || seen.has(href)) continue;
+            seen.add(href);
+            // climb to the card: an ancestor holding the title link, a name
+            // link, AND the article description block
+            let el = a;
+            let card = null;
+            for (let i = 0; el && i < 12; i++, el = el.parentElement) {
+              const hasName = el.querySelector('a[href*="/in/"], a[href*="/company/"]');
+              const txt = (el.textContent || '');
+              if (hasName && txt.trim().length > 140) { card = el; break; }
+            }
+            if (!card) card = a.closest('div');
+            if (!card) continue;
+            const nameLink = card.querySelector('a[href*="/in/"]') || card.querySelector('a[href*="/company/"]');
+            const author = (nameLink ? (nameLink.textContent || '').trim() : '')
+              .split(/\\u2022|\\n/)[0].replace(/\\s+/g, ' ').trim();
+            const authorHref = nameLink ? (nameLink.getAttribute('href') || '') : '';
+            const title = (a.textContent || '').trim();
+            let text = '';
+            const desc = card.querySelector('.update-components-article__description, .feed-shared-article__description, [class*="article__description"]');
+            if (desc) text = (desc.textContent || '').trim();
+            if (!text) {
+              let best = '';
+              for (const t of card.querySelectorAll('div, span, p')) {
+                if (t.childElementCount === 0) {
+                  const s = (t.textContent || '').trim();
+                  if (s.length > 80 && s.length > best.length && s !== title) best = s;
+                }
+              }
+              text = best;
+            }
+            // media: cover image of the article (exclude avatars / logos)
+            const imgs = [...card.querySelectorAll('img[src*="media"]')]
+              .map(i => i.getAttribute('src') || '')
+              .filter(s => !/profile-displayphoto|profile-framedphoto|profile-displaybackground|company-logo|-profileDisplay/i.test(s));
+            const tsEl = card.querySelector('time');
+            let timestamp = 0;
+            if (tsEl) {
+              const d = Date.parse(tsEl.getAttribute('datetime'));
+              if (!isNaN(d)) timestamp = Math.floor(d / 1000);
+            }
+            const slug = (authorHref.split('/in/')[1] || authorHref.split('/company/')[1] || '').split('?')[0].split('/')[0].replace(/[\\/\\s]+$/g, '');
+            if (title || text) {
+              out.push({ author: author, username: slug, title: title, url: href, text: text.slice(0, 400),
+                media: imgs, timestamp: timestamp });
+            }
+          }
+          return out;
+        }
+        """
+        try:
+            return page.evaluate(js)
+        except Exception:
+            return []
+
     def _collect_linkedin_posts(self, page):
         deadline = time.time() + 15
         posts = []
@@ -946,7 +1067,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         op = payload.get("op")
-        if op not in ("feed", "profile", "user_tweets", "search", "linkedin_feed", "linkedin_login", "linkedin_messages", "linkedin_debug", "inbox", "x_send", "linkedin_send"):
+        if op not in ("feed", "profile", "user_tweets", "search", "linkedin_feed", "linkedin_articles", "linkedin_login", "linkedin_messages", "linkedin_debug", "inbox", "x_send", "linkedin_send"):
             self._send({"error": "unknown op"}, 400)
             return
 

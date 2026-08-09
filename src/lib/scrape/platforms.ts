@@ -143,8 +143,21 @@ const PLATFORMS: Record<PlatformName, (kind: ScrapeKind) => Promise<ScrapeEnvelo
     }
     if (kind === 'stories') {
       const body = await fetchJson('/api/v1/feed/reels_tray/');
-      const list = ((body as any)?.tray ?? []).map((u: any) => u?.user?.username).filter(Boolean);
-      return { platform: 'Instagram', kind, capturedAt: 0, items: list.map((username: string) => ({ id: username, text: '', author: username, media: [] })) };
+      const list = ((body as any)?.tray ?? []).slice(0, 30);
+      const ids = list
+        .map((u: any) => u?.user?.pk ?? u?.id)
+        .filter(Boolean)
+        .join(',');
+      let reels: unknown = null;
+      if (ids) {
+        reels = await fetchJson(`/api/v1/feed/reels_media/?reel_ids=${ids}`);
+      }
+      return {
+        platform: 'Instagram',
+        kind,
+        capturedAt: 0,
+        raw: { tray: body, reelsMedia: reels },
+      };
     }
     return { platform: 'Instagram', kind, capturedAt: 0 };
   },
@@ -186,6 +199,30 @@ const PLATFORMS: Record<PlatformName, (kind: ScrapeKind) => Promise<ScrapeEnvelo
       return { platform: 'LinkedIn', kind, capturedAt: 0, messages: items };
     }
     return { platform: 'LinkedIn', kind, capturedAt: 0 };
+  },
+  async Substack(kind) {
+    if (kind === 'following') {
+      // Scrape the account's subscriptions page which lists every followed
+      // publication regardless of whether they've posted recently. Collect
+      // all links matching `https://<handle>.substack.com`, dedupe on handle.
+      const seen = new Set<string>();
+      const items: ScrapeItem[] = [];
+      for (const a of document.querySelectorAll('a[href^="https://"][href*=".substack.com"]')) {
+        const href = (a.getAttribute('href') || '').split('?')[0].split('#')[0];
+        const m = href.match(/^https:\/\/([a-z0-9-]+)\.substack\.com(?:\/|$)/);
+        if (!m) continue;
+        const handle = m[1];
+        if (handle === 'help' || handle === 'support' || handle === 'substack' || seen.has(handle)) continue;
+        seen.add(handle);
+        items.push({
+          id: `https://${handle}.substack.com`,
+          text: (a.textContent || '').trim().replace(/\s+/g, ' ') || handle,
+          media: [],
+        });
+      }
+      return { platform: 'Substack', kind, capturedAt: 0, items };
+    }
+    return { platform: 'Substack', kind, capturedAt: 0 };
   },
 };
 

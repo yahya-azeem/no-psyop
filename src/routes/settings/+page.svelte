@@ -83,6 +83,29 @@
       p.loading = false;
     }
   }
+
+  async function doOpenSession(p: PlatformAuth) {
+    p.loading = true;
+    statusMsg = '';
+    try {
+      await invoke('ig_session_open');
+      statusMsg = `Opened ${p.platform} session window — sign in there once, then refresh stories.`;
+    } catch (e) {
+      statusMsg = `Failed: ${e}`;
+    } finally {
+      p.loading = false;
+    }
+  }
+
+  async function doOpenSubstack() {
+    statusMsg = '';
+    try {
+      await invoke('substack_session_open');
+      statusMsg = 'Opened Substack session window — sign in there once, then sync articles on the Feed page.';
+    } catch (e) {
+      statusMsg = `Failed: ${e}`;
+    }
+  }
 </script>
 
 <div class="settings-page">
@@ -111,6 +134,9 @@
           <div class="platform-actions">
             {#if p.connected}
               <span class="username-label">{p.username}</span>
+              {#if p.platform === 'Instagram'}
+                <button class="btn" onclick={() => doOpenSession(p)} disabled={p.loading}>Open IG session</button>
+              {/if}
               <button class="btn btn-ghost" onclick={() => doDisconnect(p)} disabled={p.loading}>
                 {p.loading ? '...' : 'Disconnect'}
               </button>
@@ -140,6 +166,22 @@
           </div>
         </div>
       {/each}
+    </div>
+  </section>
+
+  <section class="settings-section">
+    <h3 class="section-title">Articles</h3>
+    <p class="section-desc">Long-form articles from Substack and LinkedIn appear in the Articles grid on the Feed page.</p>
+    <div class="platform-list">
+      <div class="platform-card">
+        <div class="platform-info">
+          <span class="platform-name">Substack</span>
+          <span class="platform-status">attach via session window</span>
+        </div>
+        <div class="platform-actions">
+          <button class="btn btn-primary" onclick={doOpenSubstack}>Open Substack session</button>
+        </div>
+      </div>
     </div>
   </section>
 

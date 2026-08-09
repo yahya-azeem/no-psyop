@@ -27,9 +27,17 @@
     if (rssLoaded) return;
     rssLoaded = true;
     try {
-      await invoke<number>('rss_sync').catch(() => 0);
-      const posts = await invoke<Post[]>('get_rss_posts');
-      rssItems = posts.map((p) => ({ post: p, proximity_score: 0, relevance_score: 0 }));
+      await invoke<number>('articles_sync').catch(() => 0);
+      const posts = await invoke<Post[]>('get_articles_posts', { limit: 80 });
+      rssItems = posts.map((p) => ({ post: p, proximity_score: 0, relevance_score: 0 }))
+        .sort((a, b) => {
+          const aSrc = articleSource(a.post);
+          const bSrc = articleSource(b.post);
+          const aHighlight = aSrc.cls !== 'rss' ? 1 : 0;
+          const bHighlight = bSrc.cls !== 'rss' ? 1 : 0;
+          if (aHighlight !== bHighlight) return bHighlight - aHighlight;
+          return b.post.timestamp - a.post.timestamp;
+        });
     } catch {
       rssItems = [];
     }
@@ -86,7 +94,7 @@
       { title: 'Friends & Family', sub: 'mutuals and close friends', entries: asRss(famSec, false) },
       { title: 'Viral for you', sub: 'high engagement', entries: asRss(viralSec, false) },
       { title: 'Corporate', sub: 'from LinkedIn', entries: asRss(corporateSec, false) },
-      { title: 'RSS', sub: 'syndicated feeds', entries: rssSec },
+      { title: 'Articles', sub: 'long-form from LinkedIn & Substack', entries: rssSec },
     ].filter((s) => s.entries.length > 0);
   });
 
@@ -199,6 +207,13 @@
     openExternal(rssLink(item.post));
   }
 
+  function articleSource(p: Post) {
+    const id = p.author_id ?? '';
+    if (id.startsWith('li:')) return { cls: 'li', label: 'LinkedIn' };
+    if (id.startsWith('substack:')) return { cls: 'substack', label: 'Substack' };
+    return { cls: 'rss', label: 'Article' };
+  }
+
   function nextSlide() {
     if (!current) return;
     const n = current.post.media_urls.length;
@@ -259,6 +274,7 @@
             {#if rss}
               <button
                 class="rss-card"
+                class:rainbow-border={articleSource(item.post).cls !== 'rss'}
                 type="button"
                 onclick={() => openRssCard(item)}
               >
@@ -267,7 +283,25 @@
                   <p class="rss-excerpt">{rssExcerpt(item.post)}</p>
                 {/if}
                 <span class="rss-meta">
-                  <span class="rss-src">◎ {item.post.author_username}</span>
+                  <span class="rss-badge {articleSource(item.post).cls}">
+                    {#if articleSource(item.post).cls === 'li'}
+                      <svg viewBox="0 0 24 24" width="10" height="10" fill="currentColor" aria-hidden="true">
+                        <path d="M4.98 3.5A2.49 2.49 0 1 1 0 3.5a2.49 2.49 0 0 1 4.98 0ZM.24 8.31h4.52V24H.24V8.31ZM8.34 8.31h4.33v2.14h.06c.6-1.14 2.08-2.35 4.28-2.35 4.58 0 5.43 3.02 5.43 6.94V24h-4.52v-8.07c0-1.92-.04-4.4-2.68-4.4-2.68 0-3.09 2.09-3.09 4.26V24H8.34V8.31Z"/>
+                      </svg>
+                    {:else if articleSource(item.post).cls === 'substack'}
+                      <svg viewBox="0 0 24 24" width="10" height="10" fill="none" aria-hidden="true">
+                        <rect x="1" y="1" width="22" height="22" rx="5" stroke="currentColor" stroke-width="2"/>
+                        <path d="M17 7c0-2-1.5-4-4-4S7 6 7 9s3 4 5 5c2.5 1 5 2 5 5s-2 4-5 4-5-2-5-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="10" height="10" fill="none" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="1.5"/>
+                        <path d="M8 12h8M12 8v8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                      </svg>
+                    {/if}
+                    {articleSource(item.post).label}
+                  </span>
+                  <span class="rss-src">{item.post.author_username}</span>
                   <span class="rss-time">{formatTimestamp(item.post.timestamp)}</span>
                   <span class="rss-open">open ↗</span>
                 </span>
@@ -566,7 +600,7 @@
     line-clamp: 6;
   }
   .rss-card {
-    grid-column: 1 / -1;
+    min-height: 7rem;
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
@@ -617,6 +651,46 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .rss-badge {
+    flex: 0 0 auto;
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+  }
+  .rss-badge.li {
+    color: #0a66c2;
+    border-color: rgba(10, 102, 194, 0.45);
+    background: rgba(10, 102, 194, 0.1);
+  }
+  .rss-badge.substack {
+    color: #ff6719;
+    border-color: rgba(255, 103, 25, 0.45);
+    background: rgba(255, 103, 25, 0.1);
+  }
+  .rss-card.rainbow-border {
+    position: relative;
+    background-clip: padding-box;
+    border: 2px solid transparent;
+  }
+  .rss-card.rainbow-border::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 2px;
+    background: linear-gradient(135deg, #ff0000, #ff8800, #ffdd00, #00cc44, #0088ff, #8800ff);
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
   }
   .rss-open {
     margin-left: auto;

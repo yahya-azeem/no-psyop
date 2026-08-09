@@ -2,9 +2,9 @@
 // scrapes executed inside a WebView that holds a live, logged-in session for
 // the platform's own origin. No APIs, no server.
 
-export type PlatformName = 'Instagram' | 'Twitter' | 'LinkedIn';
+export type PlatformName = 'Instagram' | 'Twitter' | 'LinkedIn' | 'Substack';
 
-export type ScrapeKind = 'feed' | 'news' | 'inbox' | 'profile' | 'stories';
+export type ScrapeKind = 'feed' | 'news' | 'inbox' | 'profile' | 'stories' | 'following';
 
 export interface ScrapeItem {
   id: string;
@@ -41,4 +41,6 @@ export interface ScrapeEnvelope {
   messages?: ScrapeMessage[];
   profile?: ScrapeProfile;
   cookies?: Record<string, string>;
+  /** Raw platform payload passthrough for hosts that parse it natively. */
+  raw?: unknown;
 }

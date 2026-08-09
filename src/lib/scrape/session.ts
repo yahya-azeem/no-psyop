@@ -21,6 +21,7 @@ const ORIGINS: Record<PlatformName, string> = {
   Instagram: 'instagram.com',
   Twitter: 'x.com',
   LinkedIn: 'linkedin.com',
+  Substack: 'substack.com',
 };
 
 /** True when we're running on the platform's own origin (cookies apply). */
@@ -75,6 +76,10 @@ export async function runScrape(
     }
     const envelope = await runner(kind);
     if (!envelope.capturedAt) envelope.capturedAt = Date.now();
+    // Attach the live session cookies so the host can persist/refresh them
+    // (Instagram's HttpOnly sessionid is only reachable from inside the webview
+    // origin, so carrying it here keeps the reqwest-based paths in sync).
+    envelope.cookies = captureCookies();
     if (typeof window !== 'undefined' && window.__onemediaHost) {
       window.__onemediaHost.capture(envelope);
     }

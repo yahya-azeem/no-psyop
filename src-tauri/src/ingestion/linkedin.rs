@@ -546,6 +546,18 @@ impl PlatformIngester for LinkedInIngester {
 }
 
 impl LinkedInIngester {
+    /// Scrape the long-form article cards out of the authenticated LinkedIn
+    /// feed through the trusted browser sidecar. Used by the unified
+    /// "Articles" view (returns `Platform::Rss`-tagged posts).
+    pub async fn fetch_articles(&self, credential: &Credential) -> Result<Vec<Post>, String> {
+        let body = XProxy::linkedin_articles(&credential.session_token).await?;
+        let posts = self.parse_browser_articles(&body);
+        if posts.is_empty() {
+            return Err("linkedin articles scrape returned no cards".into());
+        }
+        Ok(posts)
+    }
+
     /// Try the direct-HTTP feed paths (GraphQL discovery, then legacy REST).
     async fn http_feed(&self, credential: &Credential) -> Result<Vec<Post>, String> {
         let client = self.build_client(credential);
@@ -657,6 +669,59 @@ impl LinkedInIngester {
                 timestamp,
                 is_video,
                 author_is_mutual: Some(is_connection),
+                author_is_close_friend: None,
+                engagement_score: None,
+                is_synthetic: None,
+                vector_embedding: None,
+            });
+        }
+        posts
+    }
+
+    /// Parse the article-typed cards scraped out of the LinkedIn feed. Because
+    /// articles belong to the unified "Articles" view, they are tagged with
+    /// `Platform::Rss` for storage while the `li:` author_id prefix keeps the
+    /// source identifiable in the UI. `id` is the stable /pulse/ permalink.
+    fn parse_browser_articles(&self, body: &serde_json::Value) -> Vec<Post> {
+        let mut posts = Vec::new();
+        let Some(items) = body["posts"].as_array() else {
+            return posts;
+        };
+        for p in items {
+            let url = p["url"].as_str().unwrap_or("").to_string();
+            let title = p["title"].as_str().unwrap_or("").to_string();
+            let text = p["text"].as_str().unwrap_or("").to_string();
+            if url.is_empty() || (title.is_empty() && text.is_empty()) {
+                continue;
+            }
+            let author = p["author"].as_str().unwrap_or("").to_string();
+            let username = p["username"].as_str().unwrap_or("").to_string();
+            let content = if !title.is_empty() && !text.contains(&title) {
+                format!("{}\n\n{}", title, text)
+            } else if !title.is_empty() {
+                title
+            } else {
+                text
+            };
+            let timestamp = normalize_ts(p["timestamp"].as_u64().unwrap_or(0));
+            let media_urls: Vec<String> = p["media"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let poster = media_urls.first().cloned();
+            posts.push(Post {
+                id: url,
+                platform: Platform::Rss,
+                author_id: format!("li:{}", if username.is_empty() { author.clone() } else { username }),
+                author_username: author,
+                content,
+                media_urls,
+                poster_url: poster,
+                liker_ids: Vec::new(),
+                commenter_ids: Vec::new(),
+                timestamp,
+                is_video: false,
+                author_is_mutual: None,
                 author_is_close_friend: None,
                 engagement_score: None,
                 is_synthetic: None,
