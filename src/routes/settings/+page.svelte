@@ -101,7 +101,17 @@
     statusMsg = '';
     try {
       await invoke('substack_session_open');
-      statusMsg = 'Opened Substack session window — sign in there once, then sync articles on the Feed page.';
+      statusMsg = 'Opened Substack session window — sign in there once, then click Scrape subscriptions.';
+    } catch (e) {
+      statusMsg = `Failed: ${e}`;
+    }
+  }
+
+  async function doScrapeSubstack() {
+    statusMsg = '';
+    try {
+      const count = await invoke<number>('substack_refresh_following');
+      statusMsg = `Scraped ${count} Substack subscriptions.`;
     } catch (e) {
       statusMsg = `Failed: ${e}`;
     }
@@ -180,6 +190,7 @@
         </div>
         <div class="platform-actions">
           <button class="btn btn-primary" onclick={doOpenSubstack}>Open Substack session</button>
+          <button class="btn" onclick={doScrapeSubstack}>Scrape subscriptions</button>
         </div>
       </div>
     </div>

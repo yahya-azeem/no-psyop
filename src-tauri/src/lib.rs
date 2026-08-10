@@ -652,6 +652,23 @@ fn substack_session_open(app: AppHandle) -> Result<(), String> {
     ensure_window(&app, SUBSTACK_WINDOW, "Substack session", "https://substack.com/account/subscriptions")
 }
 
+/// Drive the Substack session window to scrape followed publications and
+/// persist the discovered handles. Must be called after the user has logged
+/// into the session window (Settings → Open Substack session).
+#[tauri::command]
+async fn substack_refresh_following(state: State<'_, AppState>, app: AppHandle) -> Result<usize, String> {
+    run_substack_following_scrape(&app).await?;
+    let data_dir = state.store.data_dir();
+    let envelope = ingestion::substack::follows_from_envelope(&data_dir);
+    if envelope.is_empty() {
+        return Ok(0);
+    }
+    let count = ingestion::substack::save_sources(&data_dir, &envelope);
+    let env_path = data_dir.join(ingestion::substack::FOLLOWING_ENVELOPE);
+    let _ = std::fs::remove_file(&env_path);
+    Ok(count)
+}
+
 /// Drive the Substack session window's engine to scrape the followed
 /// publications, persist the discovered handles, and fetch every subscription's
 /// posts. Returns the total number of new posts saved to the graph.
@@ -678,11 +695,12 @@ async fn articles_sync(state: State<'_, AppState>, app: AppHandle) -> Result<usi
         }
     }
 
-    // 2) Substack: refresh the following list via the session window, then pull
-    // each publication's feed. If no session window has scraped yet, fall back
-    // to whatever sources were persisted last time.
-    let _ = run_substack_following_scrape(&app).await;
-    let substack_feeds = ingestion::substack::merge_following(&state.store.data_dir());
+    // 2) Substack: check if the session window has already posted a following
+    // scrape envelope; if so, merge any new handles, then pull every
+    // subscribed publication's feed. Does NOT open the window automatically —
+    // the user opens it via Settings > Open Substack session.
+    let _ = try_read_substack_envelope(&state);
+    let substack_feeds = ingestion::substack::sources_vec(&state.store.data_dir());
     if !substack_feeds.is_empty() {
         let posts = ingestion::substack::fetch_articles(&substack_feeds).await;
         let graph = state.graph.lock().map_err(|e| e.to_string())?;
@@ -726,6 +744,22 @@ async fn get_articles_posts(state: State<'_, AppState>, limit: Option<u64>) -> R
     let graph = state.graph.lock().map_err(|e| e.to_string())?;
     let limit = limit.unwrap_or(60).min(200);
     graph.get_feed(&types::Platform::Rss, limit as usize)
+}
+
+/// If a Substack following-scrape envelope exists on disk (posted by the
+/// session window during a manual scrape), merge its handles into the
+/// persisted sources file. Removes the envelope afterwards so it is
+/// consumed once.
+fn try_read_substack_envelope(state: &AppState) {
+    let data_dir = state.store.data_dir();
+    let envelope = ingestion::substack::follows_from_envelope(&data_dir);
+    if envelope.is_empty() {
+        return;
+    }
+    ingestion::substack::save_sources(&data_dir, &envelope);
+    // Remove the envelope so it isn't re-consumed next sync.
+    let env_path = data_dir.join(ingestion::substack::FOLLOWING_ENVELOPE);
+    let _ = std::fs::remove_file(&env_path);
 }
 
 /// Drive the Substack session window's engine to scrape the followed
@@ -1019,6 +1053,7 @@ pub fn run() {
             rss_sync,
             get_rss_posts,
             substack_session_open,
+            substack_refresh_following,
             articles_sync,
             get_articles_posts,
         ])

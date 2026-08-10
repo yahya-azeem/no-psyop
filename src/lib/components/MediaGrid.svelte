@@ -5,6 +5,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import type { Comment, FeedItem, Post } from '$lib/types';
   import { openExternal } from '$lib/external';
+  import { classifySource, leaningLabel } from '$lib/scrape/sourceBias';
 
   let { items, sectioned = false }: { items: FeedItem[]; sectioned?: boolean } = $props();
   let openIdx = $state(-1);
@@ -301,6 +302,7 @@
                     {/if}
                     {articleSource(item.post).label}
                   </span>
+                  <span class="leaning-badge {classifySource(item.post.author_id)}">{leaningLabel(classifySource(item.post.author_id))}</span>
                   <span class="rss-src">{item.post.author_username}</span>
                   <span class="rss-time">{formatTimestamp(item.post.timestamp)}</span>
                   <span class="rss-open">open ↗</span>
@@ -672,6 +674,35 @@
     color: #ff6719;
     border-color: rgba(255, 103, 25, 0.45);
     background: rgba(255, 103, 25, 0.1);
+  }
+  .leaning-badge {
+    flex: 0 0 auto;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 0.08rem 0.4rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+  }
+  .leaning-badge.left {
+    color: #3b82f6;
+    border-color: rgba(59, 130, 246, 0.45);
+    background: rgba(59, 130, 246, 0.1);
+  }
+  .leaning-badge.center {
+    color: #8b8b8b;
+    border-color: rgba(139, 139, 139, 0.35);
+    background: rgba(139, 139, 139, 0.08);
+  }
+  .leaning-badge.right {
+    color: #ef4444;
+    border-color: rgba(239, 68, 68, 0.45);
+    background: rgba(239, 68, 68, 0.1);
+  }
+  .leaning-badge.unknown {
+    display: none;
   }
   .rss-card.rainbow-border {
     position: relative;
