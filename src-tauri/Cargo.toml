@@ -21,6 +21,7 @@ serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 async-trait = "0.1"
 reqwest = { version = "0.12", features = ["cookies", "json", "blocking"] }
+freepin-api = { path = "crates/freepin-api" }
 tokio = { version = "1", features = ["full"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"

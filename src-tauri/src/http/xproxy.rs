@@ -1,6 +1,8 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use super::linkedin_direct;
+
 /// Client for the `sidecars/x_proxy.py` Playwright service.
 ///
 /// x.com's GraphQL API returns HTTP 403 to plain HTTP/TLS clients (reqwest,
@@ -166,9 +168,15 @@ impl XProxy {
         }
     }
 
-    /// Scrape the LinkedIn home feed through the browser sidecar (LinkedIn
-    /// blocks plain-HTTP clients). Returns `{"posts":[...]}`.
+    /// LinkedIn home feed. Direct app-API client (ported from freepin-api-rs)
+    /// is primary; the browser sidecar remains a fallback.
     pub async fn linkedin_feed(cookies: &str) -> Result<serde_json::Value, String> {
+        let c = cookies.to_owned();
+        match tokio::task::spawn_blocking(move || linkedin_direct::feed(&c)).await {
+            Ok(Ok(v)) => return Ok(v),
+            Ok(Err(e)) => eprintln!("[linkedin-direct] feed failed ({e}); trying browser sidecar"),
+            Err(e) => eprintln!("[linkedin-direct] feed task failed ({e}); trying browser sidecar"),
+        }
         ensure_running().await?;
         let body = serde_json::json!({
             "op": "linkedin_feed",
@@ -196,9 +204,14 @@ impl XProxy {
         }
     }
 
-    /// Scrape only the article-typed cards out of the LinkedIn home feed
-    /// (long-form /pulse/ posts shared by followed people and pages).
+    /// Long-form article posts in the LinkedIn home feed (unified Articles view).
     pub async fn linkedin_articles(cookies: &str) -> Result<serde_json::Value, String> {
+        let c = cookies.to_owned();
+        match tokio::task::spawn_blocking(move || linkedin_direct::articles(&c)).await {
+            Ok(Ok(v)) => return Ok(v),
+            Ok(Err(e)) => eprintln!("[linkedin-direct] articles failed ({e}); trying browser sidecar"),
+            Err(e) => eprintln!("[linkedin-direct] articles task failed ({e}); trying browser sidecar"),
+        }
         ensure_running().await?;
         let body = serde_json::json!({ "op": "linkedin_articles", "username": "", "cookies": cookies });
         let client = reqwest::Client::builder()
@@ -222,10 +235,17 @@ impl XProxy {
         }
     }
 
-    /// Capture the LinkedIn messaging inbox through the trusted browser profile.
-    pub async fn linkedin_messages() -> Result<serde_json::Value, String> {
+    /// LinkedIn messaging inbox (`SyncConversations` through the direct client;
+    /// browser sidecar fallback when the direct session is rejected).
+    pub async fn linkedin_messages(cookies: &str) -> Result<serde_json::Value, String> {
+        let c = cookies.to_owned();
+        match tokio::task::spawn_blocking(move || linkedin_direct::messages(&c)).await {
+            Ok(Ok(v)) => return Ok(v),
+            Ok(Err(e)) => eprintln!("[linkedin-direct] messages failed ({e}); trying browser sidecar"),
+            Err(e) => eprintln!("[linkedin-direct] messages task failed ({e}); trying browser sidecar"),
+        }
         ensure_running().await?;
-        let body = serde_json::json!({ "op": "linkedin_messages", "username": "", "cookies": "" });
+        let body = serde_json::json!({ "op": "linkedin_messages", "username": "", "cookies": cookies });
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(90))
             .build()
@@ -245,5 +265,22 @@ impl XProxy {
         } else {
             Err(v["error"].as_str().unwrap_or("proxy error").to_string())
         }
+    }
+
+    /// LinkedIn profile lookup by public identifier / vanity slug.
+    pub async fn linkedin_profile(cookies: &str, username: &str) -> Result<serde_json::Value, String> {
+        let c = cookies.to_owned();
+        let u = username.to_owned();
+        tokio::task::spawn_blocking(move || linkedin_direct::profile(&c, &u))
+            .await
+            .map_err(|e| format!("profile task failed: {e}"))?
+    }
+
+    /// Validate stored LinkedIn cookies (`/mob/sso/you`).
+    pub async fn linkedin_validate(cookies: &str) -> Result<(), String> {
+        let c = cookies.to_owned();
+        tokio::task::spawn_blocking(move || linkedin_direct::validate(&c))
+            .await
+            .map_err(|e| format!("validate task failed: {e}"))?
     }
 }

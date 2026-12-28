@@ -296,6 +296,11 @@ class BrowserWorker(threading.Thread):
             last_err = None
             for attempt in range(2):
                 page = self._ensure_linkedin_browser(headed=False)
+                if cookie_str:
+                    try:
+                        self.li_ctx.add_cookies(_linkedin_cookie_list(cookie_str))
+                    except Exception:
+                        pass
                 try:
                     result = self._scrape_linkedin_feed(page)
                 except Exception as e:
@@ -312,6 +317,11 @@ class BrowserWorker(threading.Thread):
             last_err = None
             for attempt in range(2):
                 page = self._ensure_linkedin_browser(headed=False)
+                if cookie_str:
+                    try:
+                        self.li_ctx.add_cookies(_linkedin_cookie_list(cookie_str))
+                    except Exception:
+                        pass
                 try:
                     result = self._scrape_linkedin_articles(page)
                 except Exception as e:
@@ -326,6 +336,11 @@ class BrowserWorker(threading.Thread):
             raise ValueError(last_err or "linkedin articles failed")
         if op == "linkedin_messages":
             page = self._ensure_linkedin_browser(headed=False)
+            if cookie_str:
+                try:
+                    self.li_ctx.add_cookies(_linkedin_cookie_list(cookie_str))
+                except Exception:
+                    pass
             captured = {}
             pref = "/voyager/api/voyagerMessagingGraphQL/graphql"
 

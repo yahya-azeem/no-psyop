@@ -451,23 +451,34 @@ impl PlatformIngester for LinkedInIngester {
     }
 
     async fn fetch_feed(&mut self, credential: &Credential) -> Result<Vec<Post>, String> {
-        // Primary: rotating GraphQL feed + legacy REST feed via plain HTTP.
-        match self.http_feed(credential).await {
-            Ok(posts) if !posts.is_empty() => return Ok(posts),
-            _ => {}
+        // Primary: direct LinkedIn app API (ported freepin client). XProxy tries
+        // the direct transport first and keeps the browser sidecar as fallback.
+        match XProxy::linkedin_feed(&credential.session_token).await {
+            Ok(body) => {
+                let posts = self.parse_browser_feed(&body);
+                if !posts.is_empty() {
+                    return Ok(posts);
+                }
+            }
+            Err(e) => eprintln!("linkedin feed direct/proxy failed: {e}"),
         }
 
-        // Fallback: LinkedIn rejects direct-HTTP feed calls (400/404), so scrape
-        // the authenticated browser feed through the sidecar instead.
-        let body = XProxy::linkedin_feed(&credential.session_token).await?;
-        let posts = self.parse_browser_feed(&body);
-        if posts.is_empty() {
-            return Err("linkedin feed returned no posts (HTTP + browser both empty)".into());
+        // Legacy fallback: rotating GraphQL feed + legacy REST feed.
+        match self.http_feed(credential).await {
+            Ok(posts) if !posts.is_empty() => Ok(posts),
+            Ok(_) => Err("linkedin feed returned no posts".into()),
+            Err(e) => Err(format!("linkedin feed failed: {e}")),
         }
-        Ok(posts)
     }
 
     async fn fetch_profile(&mut self, credential: &Credential, _username: &str) -> Result<SocialUser, String> {
+        // Primary: direct LinkedIn GraphQL profile lookup (ProfileWithEntitiesByMemberIdentity).
+        if let Ok(body) = XProxy::linkedin_profile(&credential.session_token, _username).await {
+            let profile = self.extract_profile(&body);
+            if !profile.id.is_empty() || !profile.username.is_empty() {
+                return Ok(profile);
+            }
+        }
         let client = self.build_client(credential);
         let csrf = self.csrf_token(credential);
 
@@ -500,17 +511,22 @@ impl PlatformIngester for LinkedInIngester {
     }
 
     async fn fetch_messages(&mut self, credential: &Credential) -> Result<Vec<Message>, String> {
+        // Primary: direct SyncConversations GraphQL through the ported client.
+        if let Ok(body) = XProxy::linkedin_messages(&credential.session_token).await {
+            let msgs = self.parse_browser_messages(&body);
+            if !msgs.is_empty() {
+                return Ok(msgs);
+            }
+        }
+
+        // Legacy fallback: Voyager REST messaging endpoint.
         let client = self.build_client(credential);
         let csrf = self.csrf_token(credential);
-
         let url = format!(
             "{}/messaging/conversations?start=0&count=20&csrfToken={}",
             API_BASE,
             urlencoding::encode(&csrf)
         );
-
-        // LinkedIn has been deprecating the Voyager REST messaging endpoint;
-        // fall back to the device-trusted browser inbox when it errors/empties.
         match self.get_voyager(&client, &url, &csrf, "https://www.linkedin.com/messaging/").await {
             Ok(body) => {
                 let msgs = self.extract_messages(&body);
@@ -520,9 +536,7 @@ impl PlatformIngester for LinkedInIngester {
             }
             Err(_) => {}
         }
-
-        let browser = XProxy::linkedin_messages().await?;
-        Ok(self.parse_browser_messages(&browser))
+        Err("linkedin inbox returned no conversations".into())
     }
 
     async fn send_message(&mut self, credential: &Credential, conversation_id: &str, content: &str) -> Result<(), String> {
@@ -533,6 +547,9 @@ impl PlatformIngester for LinkedInIngester {
     }
 
     async fn refresh_session(&mut self, credential: &Credential) -> Result<Credential, String> {
+        if XProxy::linkedin_validate(&credential.session_token).await.is_ok() {
+            return Ok(credential.clone());
+        }
         let client = self.build_client(credential);
         let csrf = self.csrf_token(credential);
 

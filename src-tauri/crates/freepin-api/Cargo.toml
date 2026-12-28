@@ -1,0 +1,12 @@
+[package]
+name = "freepin-api"
+version = "0.1.0"
+edition = "2024"
+description = "Request builders plus a direct HTTPS transport for the captured freepin API"
+license = "MIT"
+
+[dependencies]
+ureq = { version = "3.6.1", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
